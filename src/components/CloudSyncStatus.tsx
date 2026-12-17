@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
-import { Cloud, CloudOff, LogIn, LogOut, Settings } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChangeEvent } from "react";
+import { Cloud, CloudOff, FileDown, FileUp, LogIn, LogOut, Settings } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -15,6 +16,7 @@ import {
   type CloudUser,
 } from "@/lib/cloudSync";
 import { storage } from "@/lib/storage";
+import { createBackup, parseBackup } from "@/lib/dataBackup";
 import { useApp } from "@/lib/store";
 import type { Match, SavedTeam } from "@/lib/types";
 
@@ -22,6 +24,7 @@ export function CloudSyncStatus() {
   const [user, setUser] = useState<CloudUser | null>(null);
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const teams = useApp((s) => s.teams);
   const matches = useApp((s) => s.matches);
   const activeMatchId = useApp((s) => s.activeMatchId);
@@ -29,6 +32,41 @@ export function CloudSyncStatus() {
   const syncMessage = useApp((s) => s.syncMessage);
   const replaceLocalData = useApp((s) => s.replaceLocalData);
   const markSynced = useApp((s) => s.markSynced);
+
+  const exportLocalData = () => {
+    const contents = createBackup({ teams, matches, activeMatchId });
+    const blob = new Blob([contents], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `gully-cricket-scorer-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast.success("JSON backup downloaded");
+  };
+
+  const importLocalData = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    try {
+      const backup = parseBackup(await file.text());
+      const confirmed = window.confirm(
+        `Import ${backup.data.teams.length} team(s) and ${backup.data.matches.length} match(es)? This replaces data on this device${user ? " and will sync to your signed-in account" : ""}.`,
+      );
+      if (!confirmed) return;
+
+      replaceLocalData({ ...backup.data, clientUpdatedAt: Date.now() });
+      toast.success("JSON backup imported");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not import this backup");
+    } finally {
+      input.value = "";
+    }
+  };
 
   const syncNow = useCallback(
     async (reason: "manual" | "auto" = "auto") => {
@@ -141,47 +179,47 @@ export function CloudSyncStatus() {
     return () => window.removeEventListener("online", onOnline);
   }, [syncNow, user]);
 
-  if (!user) {
-    return (
-      <button
-        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-[11px] text-secondary-foreground"
-        onClick={() => void signInWithGoogle()}
-      >
-        <LogIn className="h-3 w-3" /> Google Sync
-      </button>
-    );
-  }
-
   return (
-    <div className="flex items-center gap-1.5">
-      <button
-        title={syncMessage ?? (user.email ? `Logged in: ${user.email}` : "Logged in")}
-        className="inline-flex w-[150px] items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-[11px] text-secondary-foreground"
-        onClick={() => void syncNow("manual")}
-        disabled={busy}
-      >
-        {syncStatus === "offline" || syncStatus === "error" ? (
-          <CloudOff className="h-3 w-3 shrink-0" />
+    <>
+      <div className="flex items-center gap-1.5">
+        {!user ? (
+          <button
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-[11px] text-secondary-foreground"
+            onClick={() => void signInWithGoogle()}
+          >
+            <LogIn className="h-3 w-3" /> Google Sync
+          </button>
         ) : (
-          <Cloud className="h-3 w-3 shrink-0" />
+          <button
+            title={syncMessage ?? (user.email ? `Logged in: ${user.email}` : "Logged in")}
+            className="inline-flex w-[150px] items-center gap-1.5 rounded-full border border-border bg-secondary px-2.5 py-1 text-[11px] text-secondary-foreground"
+            onClick={() => void syncNow("manual")}
+            disabled={busy}
+          >
+            {syncStatus === "offline" || syncStatus === "error" ? (
+              <CloudOff className="h-3 w-3 shrink-0" />
+            ) : (
+              <Cloud className="h-3 w-3 shrink-0" />
+            )}
+            <span className="flex-1 truncate text-left">
+              {busy || syncStatus === "syncing"
+                ? "Syncing…"
+                : syncStatus === "offline"
+                  ? "Offline"
+                  : user.email
+                    ? user.email.split("@")[0]
+                    : "Logged in"}
+            </span>
+          </button>
         )}
-        <span className="flex-1 truncate text-left">
-          {busy || syncStatus === "syncing"
-            ? "Syncing…"
-            : syncStatus === "offline"
-              ? "Offline"
-              : user.email
-                ? user.email.split("@")[0]
-                : "Logged in"}
-        </span>
-      </button>
-      <button
-        aria-label="Settings"
-        className="rounded-full border border-border bg-secondary p-1 text-secondary-foreground"
-        onClick={() => setSettingsOpen(true)}
-      >
-        <Settings className="h-3 w-3" />
-      </button>
+        <button
+          aria-label="Settings"
+          className="rounded-full border border-border bg-secondary p-1 text-secondary-foreground"
+          onClick={() => setSettingsOpen(true)}
+        >
+          <Settings className="h-3 w-3" />
+        </button>
+      </div>
       {settingsOpen && (
         <Dialog open onOpenChange={setSettingsOpen}>
           <DialogContent>
@@ -189,10 +227,35 @@ export function CloudSyncStatus() {
               <DialogTitle>Settings</DialogTitle>
             </DialogHeader>
             <div className="space-y-3 text-sm">
+              {user && (
               <div className="rounded-md border border-border bg-secondary p-3">
                 <div className="text-xs text-muted-foreground">Signed in as</div>
                 <div className="font-semibold">{user.email ?? "Google account"}</div>
               </div>
+              )}
+              <div className="space-y-2 rounded-md border border-border p-3">
+                <div>
+                  <div className="font-semibold">Local data backup</div>
+                  <p className="text-xs text-muted-foreground">
+                    Export teams and matches to a JSON file, then import it later—even without signing in.
+                  </p>
+                </div>
+                <Button className="w-full" variant="secondary" onClick={exportLocalData}>
+                  <FileDown className="mr-2 h-4 w-4" /> Export data as JSON
+                </Button>
+                <Button className="w-full" variant="outline" onClick={() => importInputRef.current?.click()}>
+                  <FileUp className="mr-2 h-4 w-4" /> Import JSON backup
+                </Button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  aria-label="Choose a JSON backup to import"
+                  className="sr-only"
+                  onChange={(event) => void importLocalData(event)}
+                />
+              </div>
+              {user && (
               <Button
                 className="w-full"
                 variant="secondary"
@@ -212,11 +275,12 @@ export function CloudSyncStatus() {
                 <LogOut className="mr-2 h-4 w-4" />
                 Logout
               </Button>
+              )}
             </div>
           </DialogContent>
         </Dialog>
       )}
-    </div>
+    </>
   );
 }
 
